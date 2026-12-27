@@ -176,6 +176,8 @@ export default class TransferTask implements Task {
       }
       await targetFs.put(this._handle, uploadTarget, {
         mode,
+        atime,
+        mtime,
         fd: uploadFd,
         autoClose: false,
       });

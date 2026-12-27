@@ -61,7 +61,7 @@ For example using Google Authentication (multi-factor). Or pass array of predefi
 ```
 
 ### algorithms
-Explicit overrides for the default transport layer algorithms used for the connection.
+The native OpenSSH SFTP client manages SSH transport algorithms. The `algorithms` option from the previous SSH backend does not configure OpenSSH; use `sshCustomParams` or an SSH config file when needed.
 
 **Default**:
 ```json

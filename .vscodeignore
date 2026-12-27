@@ -3,6 +3,11 @@
 **/.DS_Store
 !node_modules/**/*
 !dist/extension.js
+!dist/askpass.js
+!dist/askpass-argv.js
+!dist/askpass-runner.js
+!dist/askpass-runner
+!dist/askpass-runner.cmd
 !package.json
 !README.md
 !CHANGELOG.md

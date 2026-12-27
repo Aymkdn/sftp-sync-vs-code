@@ -1,368 +1,230 @@
-import { Client } from 'ssh2';
-import upath from '../upath';
+import { spawn } from 'child_process';
+import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as net from 'net';
+import * as path from 'path';
+import { tmpdir } from 'os';
+import * as crypto from 'crypto';
 import RemoteClient, { ErrorCode, ConnectOption, Config } from './remoteClient';
-import localFs from '../localFs';
-import { FileSystem, RemoteFileSystem, SFTPFileSystem } from '../fs';
-import logger from '../../logger';
 import CustomError from '../customError';
 
-let MAX_OPEN_FD_NUM = 222;
+interface BatchResult {
+  stdout: string;
+  stderr: string;
+}
+
+function splitArgs(value: string): string[] {
+  return value.match(/(?:[^\s"]+|"(?:[^"\\]|\\.)*")+/g) || [];
+}
 
 export default class SSHClient extends RemoteClient {
-  private sftp: any;
-  private hoppingClients: SSHClient[];
-  private _opendFdNum: number = 0;
-  private _queuedFdRequireCall: Array<(...args: any[]) => any> = [];
+  protected _client = new EventEmitter();
+  private emitter = this._client;
+  private askpassServer: net.Server;
+  private askpassPort: number;
+  private askpassToken: string;
+  private askpassConfig: Config;
+  private interactiveAnswers: string[] = [];
+  private passwordUsed = false;
+  private passphraseUsed = false;
+  private askpassPath: string;
+  private ended = false;
+  private running: Set<any> = new Set();
 
   _initClient() {
-    return new Client();
+    return this.emitter;
   }
 
   _hasProvideAuth(connectOption: ConnectOption) {
     return (
-      // interactiveAuth : boolean
       connectOption.interactiveAuth === true ||
-      // or interactiveAuth : array of phrases
       (Array.isArray(connectOption.interactiveAuth) && !!connectOption.interactiveAuth.length) ||
-      // or key defined
-      ['password', 'agent', 'privateKeyPath'].some(
-        // tslint:disable-next-line triple-equals
-        key => connectOption[key] != undefined
-      )
+      ['password', 'agent', 'privateKeyPath'].some(key => connectOption[key] != undefined)
     );
   }
 
-  async _doConnect(
-    connectOption: ConnectOption,
-    config: Config
-  ): Promise<void> {
-    const { hop, ...option } = connectOption;
-
-    let lastOption: ConnectOption = option;
-    let fs: FileSystem | RemoteFileSystem = localFs;
-    let sock;
-    if (
-      (Array.isArray(hop) && hop.length > 0) ||
-      (hop && Object.keys(hop).length > 0)
-    ) {
-      this.hoppingClients = [];
-      const connectOptions = Array.isArray(hop)
-        ? [option].concat(hop)
-        : [option, hop];
-      lastOption = connectOptions.pop()!;
-
-      for (let index = 0; index < connectOptions.length; index++) {
-        const curOpt = connectOptions[index];
-        if (curOpt.port === undefined) {
-          curOpt.port = 22;
-        }
-        const preClient = this.hoppingClients[index - 1];
-        if (preClient) {
-          sock = await this._makeHopping(preClient, curOpt.host, curOpt.port);
-          fs = new SFTPFileSystem(upath, {
-            client: preClient,
-          });
-        }
-
-        if (curOpt.privateKeyPath) {
-          const buffer = await fs.readFile(curOpt.privateKeyPath);
-          curOpt.privateKey = buffer.toString();
-        }
-
-        const client = new SSHClient(curOpt);
-        this.hoppingClients.push(client);
-        await client.connect({ ...curOpt, sock }, config);
-      }
-
-      const lastClient = this.hoppingClients[this.hoppingClients.length - 1];
-      sock = await this._makeHopping(
-        lastClient,
-        lastOption.host,
-        lastOption.port
+  async _doConnect(connectOption: ConnectOption, config: Config): Promise<void> {
+    this._option = connectOption;
+    this.askpassConfig = config;
+    this.interactiveAnswers = Array.isArray(connectOption.interactiveAuth)
+      ? connectOption.interactiveAuth.slice()
+      : [];
+    this.passwordUsed = false;
+    this.passphraseUsed = false;
+    if (connectOption.passphrase === true) {
+      connectOption.passphrase = await config.askForPasswd(
+        `[${connectOption.host}]: Enter your passphrase`
       );
-      fs = new SFTPFileSystem(upath, {
-        client: lastClient,
-      });
-    }
-
-    if (lastOption.privateKeyPath) {
-      const buffer = await fs.readFile(lastOption.privateKeyPath);
-      lastOption.privateKey = buffer.toString();
-    }
-
-    await this._connectSSHClient(this._client, { ...lastOption, sock }, config);
-    this.sftp = await this._getSftp(this._client);
-
-    if (lastOption.limitOpenFilesOnRemote) {
-      if (typeof lastOption.limitOpenFilesOnRemote !== 'boolean') {
-        MAX_OPEN_FD_NUM = Math.max(127, lastOption.limitOpenFilesOnRemote);
-      }
-      this._limitSftpFileDescriptor();
-    }
-  }
-
-  // connect1(readline): Promise<void> {
-  //   const {
-  //     interactiveAuth,
-  //     password,
-  //     privateKeyPath,
-  //     connectTimeout,
-  //     ...option // tslint:disable-line
-  //   } = this.getOption();
-  //   return new Promise<void>((resolve, reject) => {
-  //     const connectWithCredential = (passwd?, privateKey?) =>
-  //       this.client
-  //         .on('ready', () => {
-  //           this.client.sftp((err, sftp) => {
-  //             if (err) {
-  //               reject(err);
-  //             }
-
-  //             this.sftp = sftp;
-  //             resolve();
-  //           });
-  //         })
-  //         .on('error', err => {
-  //           reject(err);
-  //         })
-  //         .connect({
-  //           keepaliveInterval: 1000 * 30,
-  //           keepaliveCountMax: 2,
-  //           readyTimeout: interactiveAuth ? Math.max(60 * 1000, connectTimeout) : connectTimeout,
-  //           ...option,
-  //           privateKey,
-  //           password: passwd,
-  //           tryKeyboard: interactiveAuth,
-  //         });
-
-  //     if (interactiveAuth) {
-  //       this.client.on('keyboard-interactive', function redo(
-  //         name,
-  //         instructions,
-  //         instructionsLang,
-  //         prompts,
-  //         finish,
-  //         stackedAnswers
-  //       ) {
-  //         const answers = stackedAnswers || [];
-  //         if (answers.length < prompts.length) {
-  //           readline(prompts[answers.length].prompt).then(answer => {
-  //             answers.push(answer);
-  //             redo(name, instructions, instructionsLang, prompts, finish, answers);
-  //           });
-  //         } else {
-  //           finish(answers);
-  //         }
-  //       });
-  //     }
-
-  //     if (!privateKeyPath) {
-  //       connectWithCredential(password);
-  //       return;
-  //     }
-
-  //     fs.readFile(privateKeyPath, (err, data) => {
-  //       if (err) {
-  //         reject(err);
-  //         return;
-  //       }
-  //       connectWithCredential(password, data);
-  //     });
-  //   });
-  // }
-
-  private _limitSftpFileDescriptor() {
-    if (!this.sftp) {
-      return;
-    }
-
-    const sftp = this.sftp;
-    sftp._stream.open = this._hookCallForRequestFileDescriptor(
-      sftp._stream.open
-    );
-    sftp._stream.opendir = this._hookCallForRequestFileDescriptor(
-      sftp._stream.opendir
-    );
-    sftp._stream.close = this._hookCallForReleaseFileDescriptor(
-      sftp._stream.close
-    );
-  }
-
-  private _hookCallForReleaseFileDescriptor(fn) {
-    const self = this;
-    return function releaseFileDescriptor() {
-      const last = arguments.length - 1;
-      const args = Array.prototype.slice.call(arguments, 0, last);
-      const cb = arguments[last];
-      function wrapped() {
-        // 队列到下一周期执行, 确保 cb 先执行.
-        Promise.resolve().then(() => {
-          if (self._queuedFdRequireCall.length > 0) {
-            const queuedCall = self._queuedFdRequireCall.pop()!;
-            queuedCall();
-          }
-        });
-        self._opendFdNum -= 1;
-        cb.apply(this, arguments);
-      }
-      args.push(wrapped);
-      return fn.apply(this, args);
-    };
-  }
-
-  private _hookCallForRequestFileDescriptor(fn) {
-    const self = this;
-    return function requestFileDescriptor() {
-      const last = arguments.length - 1;
-      const args = Array.prototype.slice.call(arguments, 0, last);
-      const cb = arguments[last];
-      function wrapped() {
-        self._opendFdNum += 1;
-        cb.apply(this, arguments);
-      }
-      args.push(wrapped);
-
-      if (self._opendFdNum >= MAX_OPEN_FD_NUM) {
-        self._queuedFdRequireCall.push(() => {
-          fn.apply(this, args);
-        });
-        return;
-      }
-
-      return fn.apply(this, args);
-    };
-  }
-
-  private async _connectSSHClient(
-    client,
-    remoteOption: ConnectOption,
-    config: Config
-  ): Promise<any> {
-    const {
-      interactiveAuth,
-      connectTimeout,
-      ...option // tslint:disable-line
-    } = remoteOption;
-
-    // explict compare to true, cause we want to distinct between string and true
-    if (option.passphrase === true) {
-      option.passphrase = await config.askForPasswd(
-        `[${option.host}]: Enter your passphrase`
-      );
-      if (option.passphrase === undefined) {
+      if (connectOption.passphrase === undefined) {
         throw new CustomError(ErrorCode.CONNECT_CANCELLED, 'cancelled');
       }
     }
+    this.startAskpassServer();
 
-    return new Promise<void>((resolve, reject) => {
-      if (interactiveAuth) {
-        client.on('keyboard-interactive', function redo(
-          name,
-          instructions,
-          instructionsLang,
-          prompts,
-          finish,
-          stackedAnswers
-        ) {
-          const answers = stackedAnswers ||
-            // load predefined answeres if any
-            (Array.isArray(interactiveAuth) ? interactiveAuth : undefined) ||
-            [];
-          if (answers.length < prompts.length) {
-            config
-              .askForPasswd(
-                `[${option.host}]: ${prompts[answers.length].prompt}`
-              )
-              .then(answer => {
-                if (answer === undefined) {
-                  return reject(
-                    new CustomError(ErrorCode.CONNECT_CANCELLED, 'cancelled')
-                  );
-                }
-
-                answers.push(answer);
-                redo(
-                  name,
-                  instructions,
-                  instructionsLang,
-                  prompts,
-                  finish,
-                  answers
-                );
-              });
-          } else {
-            finish(answers);
-          }
-        });
-      }
-
-      client
-        .on('ready', resolve)
-        .on('error', err => {
-          reject(new Error(`[${option.host}]: ${err.message}`));
-        })
-        .on('close', () => this.end())
-        .on('end', () => this.end())
-        .connect({
-          keepaliveInterval: 1000 * 30, // 30 secs, original
-          // keepaliveInterval: 1000 * 600, // 10 mins
-          // keepaliveInterval: 1000 * 1800, // 30 mins
-          keepaliveCountMax: 2, // x2 original
-          // keepaliveCountMax: 3, // x3
-          // keepaliveCountMax: 6, // x6
-          readyTimeout: interactiveAuth
-            ? Math.max(60 * 1000, connectTimeout || 0) // 60 secs, original
-            // ? Math.max(1800 * 1000, connectTimeout || 0) // 30 mins
-            // ? Math.max(10800 * 1000, connectTimeout || 0) // 180 mins
-            : connectTimeout,
-          ...option,
-          tryKeyboard: !!interactiveAuth,
-        });
-    });
+    try {
+      await this.runBatch(['pwd']);
+    } catch (error) {
+      this.end();
+      throw new Error(`[${connectOption.host}]: ${error.message}`);
+    }
   }
 
-  private _getSftp(client): Promise<any> {
-    return new Promise((resolve, reject) => {
-      client.sftp((err, sftp) => {
-        if (err) {
-          reject(err);
+  private startAskpassServer() {
+    this.askpassServer = net.createServer(socket => {
+      let data = '';
+      let replied = false;
+      socket.setEncoding('utf8');
+      socket.on('data', chunk => {
+        data += chunk;
+        if (!data.includes('\n')) return;
+        let prompt = '';
+        try {
+          prompt = JSON.parse(data.split('\n')[0]).prompt || '';
+        } catch {
+          prompt = '';
         }
 
-        resolve(sftp);
+        const respond = (value?: string, error?: Error) => {
+          if (replied || socket.destroyed) return;
+          replied = true;
+          const response = error ? { error: error.message } : { answer: value };
+          socket.end(JSON.stringify(response) + '\n');
+        };
+        let request;
+        try {
+          request = JSON.parse(data.split('\n')[0]);
+        } catch (error) {
+          respond(undefined, error);
+          return;
+        }
+        if (request.token !== this.askpassToken) {
+          respond(undefined, new Error('Invalid askpass token'));
+          return;
+        }
+        let predefined: string | undefined;
+        if (/passphrase/i.test(prompt) && typeof this._option.passphrase === 'string' && !this.passphraseUsed) {
+          predefined = this._option.passphrase;
+          this.passphraseUsed = true;
+        } else if (/password/i.test(prompt) && this._option.password && !this.passwordUsed) {
+          predefined = this._option.password;
+          this.passwordUsed = true;
+        } else {
+          predefined = this.interactiveAnswers.shift();
+        }
+        const answer = predefined !== undefined
+          ? Promise.resolve(predefined)
+          : this.askpassConfig.askForPasswd(`[${this._option.host}]: ${prompt}`);
+        answer.then(value => {
+          if (value === undefined) return respond(undefined, new Error('cancelled'));
+          respond(value);
+        }, error => respond(undefined, error));
       });
     });
+
+    this.askpassToken = crypto.randomBytes(16).toString('hex');
+    this.askpassServer.on('error', error => {
+      this.emitter.emit('error', error);
+    });
+    this.askpassServer.listen(0, '127.0.0.1');
+    this.askpassServer.on('listening', () => {
+      const address = this.askpassServer.address() as net.AddressInfo;
+      this.askpassPort = address.port;
+    });
   }
 
-  private _makeHopping(sshClient: SSHClient, dstHost, dstPort): Promise<any> {
-    logger.info(`hopping from ${sshClient._option.host} to ${dstHost}`);
-    return new Promise((resolve, reject) => {
-      // Create a connect form 127.0.0.1:port to dstHost:dstPort
-      sshClient._client.forwardOut(
-        '127.0.0.1',
-        sshClient._option.port,
-        dstHost,
-        dstPort,
-        (error, stream) => {
-          if (error) {
-            return reject(error);
-          }
+  private async ensureAskpassReady() {
+    if (this.askpassPort) return;
+    await new Promise<void>((resolve, reject) => {
+      this.askpassServer.once('listening', resolve);
+      this.askpassServer.once('error', reject);
+    });
+  }
 
-          resolve(stream);
+  async runBatch(commands: string[]): Promise<BatchResult> {
+    await this.ensureAskpassReady();
+    if (this.ended) throw new Error('SSH connection is closed');
+
+    const batchPath = path.join(tmpdir(), `vscode-sftp-${crypto.randomBytes(12).toString('hex')}.txt`);
+    fs.writeFileSync(batchPath, commands.join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
+
+    const option = this._option;
+    const args = ['-b', batchPath.replace(/\\/g, '/'), '-P', String(option.port || 22)];
+    if (option.sshConfigPath) args.push('-F', option.sshConfigPath);
+    if (option.privateKeyPath) args.push('-i', option.privateKeyPath);
+    if (option.connectTimeout) args.push('-o', `ConnectTimeout=${Math.max(1, Math.ceil(option.connectTimeout / 1000))}`);
+    args.push('-o', 'BatchMode=no', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'UpdateHostKeys=no');
+    if (option.sshCustomParams) args.push(...splitArgs(option.sshCustomParams));
+    if (option.hop) {
+      const hops = Array.isArray(option.hop) ? option.hop : [option.hop];
+      const jump = hops.map(item => `${item.username ? `${item.username}@` : ''}${item.host}${item.port && item.port !== 22 ? `:${item.port}` : ''}`).join(',');
+      args.push('-J', jump);
+    }
+    args.push(`${option.username ? `${option.username}@` : ''}${option.sshConfigHost || option.host}`);
+
+    this.askpassPath = path.join(__dirname, process.platform === 'win32' ? 'askpass-runner.cmd' : 'askpass-runner');
+    const nodeOptions = process.platform === 'win32'
+      ? `${process.env.NODE_OPTIONS || ''} --require="${path.join(__dirname, 'askpass-argv.js')}"`.trim()
+      : process.env.NODE_OPTIONS;
+    const env: any = {
+      ...process.env,
+      SFTP_ASKPASS_ACTIVE: '1',
+      SSH_ASKPASS: this.askpassPath,
+      SSH_ASKPASS_REQUIRE: 'force',
+      DISPLAY: process.env.DISPLAY || 'sftp:0',
+      NODE_OPTIONS: nodeOptions,
+      SFTP_ASKPASS_PORT: String(this.askpassPort),
+      SFTP_ASKPASS_TOKEN: this.askpassToken,
+    };
+    if (option.agent) env.SSH_AUTH_SOCK = option.agent;
+
+    const executable = process.platform === 'win32' ? 'sftp.exe' : 'sftp';
+    return new Promise<BatchResult>((resolve, reject) => {
+      const child = spawn(executable, args, { env, windowsHide: process.platform === 'win32' });
+      this.running.add(child);
+      child.once('spawn', () => this.emitter.emit('ready'));
+      let settled = false;
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', chunk => { stdout += chunk.toString(); });
+      child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+      child.once('error', error => {
+        if (settled) return;
+        settled = true;
+        this.running.delete(child);
+        try { fs.unlinkSync(batchPath); } catch { /* ignore */ }
+        reject(error);
+      });
+      child.once('close', code => {
+        if (settled) return;
+        settled = true;
+        this.running.delete(child);
+        try { fs.unlinkSync(batchPath); } catch { /* ignore */ }
+        if (code === 0) {
+          resolve({ stdout, stderr });
+        } else {
+          const message = `${stderr}${stdout}`.trim() || `sftp exited with code ${code}`;
+          if (/cancelled/i.test(message)) {
+            reject(new CustomError(ErrorCode.CONNECT_CANCELLED, 'cancelled'));
+            return;
+          }
+          const error: any = new Error(message);
+          if (/no such file|does not exist|not found/i.test(message)) error.code = 2;
+          reject(error);
         }
-      );
+      });
     });
   }
 
   end() {
-    this._client.end();
-
-    if (this.hoppingClients) {
-      // last connect first end
-      this.hoppingClients.reverse().forEach(client => client.end());
-    }
+    if (this.ended) return;
+    this.ended = true;
+    this.running.forEach(child => child.kill());
+    if (this.askpassServer) this.askpassServer.close();
+    this.emitter.emit('end');
+    this.emitter.emit('close');
   }
 
   getFsClient() {
-    return this.sftp;
+    return this;
   }
 }

@@ -1,178 +1,39 @@
-- [Error: Failure](#error-failure)
-	- [Error: Failure - Solution One](#error-failure---solution-one)
-	- [Error: Failure - Solution Two](#error-failure---solution-two)
-- [Error: Connection closed](#error-connection-closed)
-- [Error: Clicking Upload Changed Files does not work](#error-clicking-upload-changed-files-does-not-work)
-- [ENFILE: file table overflow ...](#enfile-file-table-overflow-)
-	- [ENFILE: file table overflow ... - Solution for MacOS harsh limit](#enfile-file-table-overflow----solution-for-macos-harsh-limit)
-- [How do I upload content inside a folder, but not the folder itself?](#how-do-i-upload-content-inside-a-folder-but-not-the-folder-itself)
-- [How can I upload files as root?](#how-can-i-upload-files-as-root)
-- [Automatically sync both ways without user interaction](#automatically-sync-both-ways-without-user-interaction)
-- [Show dotfiles/hidden files in remote explorer](#show-dotfileshidden-files-in-remote-explorer)
+# FAQ
 
-## Error: Failure
+## SFTP reports `Failure`
 
-The failure error message comes from the remote side and is more or less the default/generic error 
-message that sftp server sends when a syscall fails or something similar happens.
-To know what exactly is going wrong you could try to enable debug output for the sftp server 
-and then execute your transfers again and see what (if anything) shows up in the logs there.
+`Failure` is a generic response from the remote SFTP server. Verify that `remotePath` exists, that the account can access it, and that the account can perform the requested operation. Server-side SFTP logs may reveal the underlying cause.
 
-### Error: Failure - Solution One
+## SFTP reports `Connection closed`
 
-Change `remotePath` to the actual path if it's a symlink.
+Check the SFTP output for the SSH error. Confirm that OpenSSH is installed and available on `PATH`, and verify your SSH configuration and server logs. For legacy servers, configure compatible algorithms in your SSH config file or through `sshCustomParams`; the `algorithms` option from the previous SSH backend does not configure OpenSSH.
 
-### Error: Failure - Solution Two
+## Upload changed files does not work
 
-The problem could be that your server runs out of file descriptors.
-You should try to increase the file descriptors limit.
-If you don't have the permission to do this, set [limitOpenFilesOnRemote](https://github.com/Natizyskunk/vscode-sftp/wiki/Configuration#limitopenfilesonremote) option in your config.
+The **SFTP: Upload Changed Files** command uses the files changed or added since the latest Git commit. Confirm that your project is a Git repository and that the files have changed since that commit.
 
-## Error: Connection closed
+## Upload folder contents without uploading the folder itself
 
-The problem could be that the SFTP extension keeps closing the connection for those who use more legacy/old systems.
-You'll have to Explicitly override the default transport layer algorithms used for the connection to remove the new `"diffie-hellman-group-exchange-sha256"` algorithm that cause the problem from the `kex` section. Just add this in your `sftp.json` configuration file, which should make it work.
+Set `context` to the local subfolder whose contents you want to upload. For example, use `"context": "./build"` to map that directory to `remotePath`.
+
+## Upload files as root
+
+The extension connects using the configured SSH user. If elevated access is required, configure an appropriate server-side SFTP account or SSH setup. Do not assume an interactive shell command such as `sudo` will work with SFTP batch transfers.
+
+## Automatically sync local changes
+
+Configure `watcher.files` and enable `watcher.autoUpload` in `.vscode/sftp.json`. Set `watcher.autoDelete` only if you intend local deletions to remove remote files.
+
 ```json
 {
-	"algorithms": {
-		"kex": [
-			"ecdh-sha2-nistp256", 
-			"ecdh-sha2-nistp384", 
-			"ecdh-sha2-nistp521"
-		],
-		"cipher": [
-			"aes128-gcm",
-			"aes128-gcm@openssh.com",
-			"aes256-gcm",
-			"aes256-gcm@openssh.com",
-			"aes128-cbc",
-			"aes192-cbc",
-			"aes256-cbc",
-			"aes128-ctr",
-			"aes192-ctr",
-			"aes256-ctr"
-		],
-		"serverHostKey": [
-			"ssh-rsa", 
-			"ssh-dss",
-			"ssh-ed25519",
-			"ecdsa-sha2-nistp256", 
-			"ecdsa-sha2-nistp384", 
-			"ecdsa-sha2-nistp521",
-			"rsa-sha2-256",
-			"rsa-sha2-512"
-		],
-		"hmac": [
-			"hmac-sha2-256", 
-			"hmac-sha2-512"
-		]
-	}
-}
-```
-
-## Error: Clicking Upload Changed Files does not work
-
-See [vscode-sftp issue #854](https://github.com/liximomo/vscode-sftp/issues/854).
-
-**@PaPa31** added a fix to make the 'Upload Changed Files' command visible and added a default keyboard shortcut to call it.
-<!-- **danieleiobbi** has a workaround to create a keyboard shortcut. -->
-
-![upload changed files keyboard shortcut](assets/faq/upload_changed_files_shortcut.png)
-
-## ENFILE: file table overflow ...
-
-MacOS have a harsh limit on number of open files.
-
-### ENFILE: file table overflow ... - Solution for MacOS harsh limit
-
-Run those command:
-```sh
-echo kern.maxfiles=65536 | sudo tee -a /etc/sysctl.conf
-echo kern.maxfilesperproc=65536 | sudo tee -a /etc/sysctl.conf
-sudo sysctl -w kern.maxfiles=65536
-sudo sysctl -w kern.maxfilesperproc=65536
-ulimit -n 65536
-```
-
-## How do I upload content inside a folder, but not the folder itself?
-
-See [vscode-sftp issue #852](https://github.com/liximomo/vscode-sftp/issues/852).
-
-As quoted from **raoul2000**, "as long as you set the `context` property to `./[path]` (e.g., `./build`), it
-will work."
-
-Example configuration (where all JS and HTML files in `./build` will be copied to `/folder1/folder2/folder3`):
-```json
-{
-  "name": "My Server",
-  "host": "<host_ip_address>",
-  "protocol": "sftp",
-  "port": 22,
-  "username": "user1",
-  "remotePath": "/folder1/folder2/folder3",
-  "context": "./build",
-  "uploadOnSave": false,
   "watcher": {
-    "files": "*.{js,html}",
+    "files": "**/*",
     "autoUpload": true,
     "autoDelete": false
   }
 }
 ```
 
-## How can I upload files as root?
+## Show hidden files in Remote Explorer
 
-See [vscode-sftp issue #559](https://github.com/liximomo/vscode-sftp/issues/559).
-
-**Yevhen-development** has a workaround, but it may not work for everyone.  In `sftp.json`, set the
-following:
-```json
-"sshCustomParams": "sudo su -;"
-```
-
-## Automatically sync both ways without user interaction
-
-See [vscode-sftp issue #136](https://github.com/Natizyskunk/vscode-sftp/issues/136).
-
-> *This can also be used with **GIT** this way when you're checking out a branch or reverting changes/commits, your server will also be updated.*
-
-```json
-{
-  "name": "My Server",
-  "host": "<host_ip_address>",
-  "protocol": "sftp",
-  "port": 22,
-  "username": "user1",
-  "remotePath": "/folder1/folder2/folder3",
-  "uploadOnSave": false, // Set to false if watcher `autoUpload` is set to true & `files` is set to "**/*".
-  "watcher": {
-    "files": "**/*",
-    "autoUpload": true,
-    "autoDelete": true
-  }
-  "syncOption": {
-    "delete": true // Delete extraneous files from destination directories.
-  },
-}
-```
-
-## Show dotfiles/hidden files in remote explorer
-
-### If using proftpd
-
-Please edit the config file `proftpd.conf`. Depending on your installation, the default location for this file can be one of those :
-- `/etc/proftpd.conf`
-- `/etc/proftpd/proftpd.conf`
-- `/usr/local/etc/proftpd.conf`
-- `/usr/local/etc/proftpd/proftpd.conf`
-
-Search for the `ListOptions` parameter and change it from `"-l"` to `"-la"`.
-
-It should look like this : 
-```conf
-#Global settings
-<Global>
-[...]
-ListOptions 		"-la"
-[...]
-</Global>
-```
+The SFTP backend requests detailed listings, including hidden files. FTP servers may require server-side configuration to include dotfiles in directory listings.

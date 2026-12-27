@@ -1,4 +1,14 @@
-## 1.16.4 - 2026-10-27
+# Changelog
+
+This fork's releases start at 2.0.0. Earlier entries below are inherited upstream history; links identify original upstream changes.
+
+## 2.0.4
+* Replace the `ssh2` SFTP backend with the native OpenSSH SFTP client.
+* Fix SFTP directory listings with masked permissions and unknown link counts.
+* Preserve remote file permissions when the SFTP server exposes them; avoid applying masked permissions during uploads.
+* Update fork documentation for OpenSSH-based SFTP.
+
+## Upstream history: 1.16.4 - 2026-10-27
 * Add download icons (file & folder) inline in the remote explorer treeview (Pull request [#381](https://github.com/Natizyskunk/vscode-sftp/pull/381) from @satiromarra vscode-sftp:dev-download-icons).
 * Add `Refresh Active Remote File` command and editor title button to refresh the currently focused remote file (Pull request [#408](https://github.com/Natizyskunk/vscode-sftp/pull/408) from @atariq11700 vscode-sftp:develop).
 * Fix casing from canonical URI when computing remote paths on Windows/macOS (Pull request [#396](https://github.com/Natizyskunk/vscode-sftp/pull/396) from @ain-soph vscode-sftp:master).

@@ -72,6 +72,7 @@ interface SftpOption {
   interactiveAuth: boolean | string[];
   algorithms: any;
   sshConfigPath?: string;
+  sshConfigHost?: string;
   concurrency: number;
   sshCustomParams?: string;
   hop: (Host & SftpOption)[] | (Host & SftpOption);
@@ -157,7 +158,6 @@ function getHostInfo(config) {
     'watcher',
     'concurrency',
     'syncOption',
-    'sshConfigPath',
   ];
 
   return Object.keys(config).reduce((obj, key) => {
@@ -216,6 +216,7 @@ function mergeConfigWithExternalRefer(
   const sshConfigPath = replaceHomePath(
     config.sshConfigPath || DEFAULT_SSHCONFIG_FILE
   );
+  copyed.sshConfigPath = sshConfigPath;
 
   const cache = app.fsCache;
   let sshConfigContent;
@@ -236,13 +237,15 @@ function mergeConfigWithExternalRefer(
   }
 
   const parsedSSHConfig = sshConfig.parse(sshConfigContent);
+  const sshConfigHost = copyed.host;
   const section = parsedSSHConfig.find({
-    Host: copyed.host,
+    Host: sshConfigHost,
   });
 
   if (section === null) {
     return copyed;
   }
+  copyed.sshConfigHost = sshConfigHost;
 
   const mapping = new Map([
     ['hostname', 'host'],

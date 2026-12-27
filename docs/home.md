@@ -1,9 +1,9 @@
-# Home
+# SFTP Sync documentation
 
-1. [Setting](./setting.md)
-2. [Config](./configuration.md)
-    - [Common](./common_configuration.md)
-    - [SFTP](./sftp_configuration.md)
-    - [FTP(s)](./ftp_configuration.md)
-3. [Commands](./commands.md)
-4. [FAQ](./../FAQ.md)
+- [Settings](./setting.md)
+- [Configuration](./configuration.md)
+  - [Common options](./common_configuration.md)
+  - [SFTP options](./sftp_configuration.md)
+  - [FTP/FTPS options](./ftp_configuration.md)
+- [Commands](./commands.md)
+- [FAQ](../FAQ.md)

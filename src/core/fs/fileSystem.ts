@@ -21,6 +21,8 @@ export interface FileOption {
   encoding?: string;
   mode?: number;
   autoClose?: boolean;
+  atime?: number;
+  mtime?: number;
   fd?: FileHandle;
 }
 

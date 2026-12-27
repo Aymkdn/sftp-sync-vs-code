@@ -3,6 +3,7 @@ import CustomError from '../customError';
 export interface ConnectOption {
   // common
   host: string;
+  sshConfigHost?: string;
   port: number;
   username?: string;
   password?: string;
@@ -12,6 +13,8 @@ export interface ConnectOption {
   // ssh-only
   privateKeyPath?: string;
   privateKey?: string;
+  sshCustomParams?: string;
+  sshConfigPath?: string;
   passphrase?: string | boolean;
   interactiveAuth?: boolean | string[];
   agent?: string;
